@@ -1,0 +1,15 @@
+id: M05_demand
+name: Previsione della domanda
+version: 0.1.0
+layer: model
+depends_on: [M02_crm]
+optional_deps: []
+consumes: []
+provides: [dp.demand_forecast]
+tables_owned: [dp_demand_forecast]
+schedule: daily 05:00
+feature_flag: modules.M05_demand.enabled
+degraded_mode: nessuna modalità degradata
+recommenders: []
+config_schema: config_schema.py
+ui: {route: /domanda, label: Domanda, order: 40}

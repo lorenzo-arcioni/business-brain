@@ -25,6 +25,8 @@ class RunContext:
     config: ModuleConfig | None
     run_id: uuid.UUID
     config_version: int
+    registry: Registry | None = None
+    plane: ConfigPlane | None = None
 
 
 def parse_schedule(spec: str, tz: str) -> CronTrigger | None:
@@ -60,7 +62,7 @@ def make_runner(engine: Engine, registry: Registry, plane: ConfigPlane) -> Calla
         status, health, detail, summary = "ok", "ok", None, None
         try:
             cfg = plane.snapshot(module_id) if info.manifest.config_schema else None
-            result: Any = cls().run(RunContext(engine, cfg, run_id, cfg_version))
+            result: Any = cls().run(RunContext(engine, cfg, run_id, cfg_version, registry, plane))
             summary = result if isinstance(result, dict) else None
         except Exception as e:  # il job non deve mai far cadere lo scheduler
             log.exception("run fallito: %s", module_id)

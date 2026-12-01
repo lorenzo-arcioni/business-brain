@@ -45,7 +45,7 @@ def make_engine(url: str) -> Engine:
 
 
 metadata = MetaData()
-JSONType = JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql")
+JSONType = JSON().with_variant(JSONB(), "postgresql")
 BigPk = BigInteger().with_variant(Integer(), "sqlite")
 TS = DateTime(timezone=True)
 

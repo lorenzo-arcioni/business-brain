@@ -5,11 +5,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.staticfiles import StaticFiles
+from brain.core.static import SPAStaticFiles 
 from sqlalchemy import Engine
 
 import brain.modules
-from brain.core import config_plane, registry as registry_mod
+from brain.core import config_plane, registry as registry_mod, runs
 from brain.core.config_plane import ConfigPlane
 from brain.core.db import get_settings, make_engine
 from brain.core.registry import Registry, load_flags
@@ -66,6 +66,8 @@ def create_app(
 
     app.include_router(config_plane.router)
     app.include_router(registry_mod.router)
+    app.include_router(runs.router)
+
     for mid in registry.order:
         mod_router = registry.import_router(mid)
         if mod_router is not None:
@@ -75,5 +77,5 @@ def create_app(
 
     static = Path(settings.static_dir)
     if static.is_dir():
-        app.mount("/", StaticFiles(directory=static, html=True), name="ui")
+        app.mount("/", SPAStaticFiles(directory=static, html=True), name="ui")
     return app

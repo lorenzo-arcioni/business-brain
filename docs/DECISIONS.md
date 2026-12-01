@@ -41,3 +41,77 @@
 | M02-16 | Nuovi `core/security.py` e `common/timeutils.py` (previsti da 17.4). | — | Condivisi dai passi successivi. |
 | M02-17 | `depends_on` e `provides` vuoti (M00 non è un modulo registrato; gli altri moduli leggono le tabelle di M02). Codici dei formati video in minuscolo (`tutorial`, `esame`...). | `dp.lesson_history` | 17.4: i moduli comunicano via tabelle M02. |
 | M02-18 | Test dentro il modulo con `conftest.py` e `engine` SQLite propri; il `TestClient` usa `create_app` con il modulo reale. | Fixture condivise | I conftest di `backend/tests` non valgono qui. |
+
+## Passo 3 (M03, M05, M08)
+
+| # | Scelta | Alternative | Motivo |
+|---|--------|-------------|--------|
+| P3-1 | `POST /api/modules/{id}/run` usa `make_runner` direttamente (non `scheduler.run_now`): esegue nel thread della richiesta, anche se lo scheduler non è avviato (test). | `scheduler.run_now` | Funziona senza scheduler sincronizzato; stesso codice del job. |
+| P3-2 | Test dei moduli: fixture condivise in `modules/conftest.py` (`db`, `app_client`); le tabelle degli altri moduli si inseriscono nei test via `metadata.tables[...]`, senza import di codice altrui. | Fixture per modulo | Evita duplicazioni. |
+| P3-3 | I `dp_*` non vengono ripuliti: ogni run aggiunge righe, si legge l'ultimo run con stato `ok` (`common/dp.latest_run_id`). Viste `*_latest` solo in migrazione (Postgres). | Cancellare i run vecchi | Più semplice; volumi minimi. |
+| P3-4 | Campi numerici dei `dp_*` e `time_logs.hours` con `Numeric(asdecimal=False)` (float). | `Decimal` | Niente warning SQLite, meno conversioni. |
+| P3-5 | M03: l'età dei lead per entrambi i tassi è quella dalla creazione (`created_at`); parametri `min_lead_age_days` (14) e `min_trial_age_days` (21). «Risolto» = prova, conversione o perdita; una conversione senza `trial_at` conta come prova. | Età dalla prova | Letterale 17.6. |
+| P3-6 | M03: `lead_stale` con ultimo contatto (o creazione) di almeno `stale_days`, i più vecchi prima, massimo `stale_max_cards`; confidenza `media`, evidenza `regola`. | Soglia stretta (>) | Differenza irrilevante. |
+| P3-7 | M05: serie = settimane dalla prima richiesta del segmento fino all'ultima settimana completa (esclusa quella in corso), con 0 per le settimane senza richieste; «settimane con dati» = lunghezza della serie. L'orizzonte parte dalla settimana in corso. | Solo settimane non vuote | Evita di ignorare i periodi senza domanda. |
+| P3-8 | M05: moltiplicatore giornaliero = prodotto dei periodi sovrapposti (filtro per segmento o `NULL`), media sui 7 giorni. σ da log-rapporti a un passo (campione, ddof=1); minimo `min_sigma`. | Massimo dei periodi | Coerente con 17.6. |
+| P3-9 | M05: `fallback_weekly_hours` (dict segmento → ore) è scritto da M05 stesso come righe con `status='fallback'` e q10=q50=q90; M08 le usa come stima senza intervallo. | M08 legge la config di M05 | Nessuna dipendenza tra moduli. |
+| P3-10 | M08: «ore già fatte» dei contenuti = time_logs da lunedì a ieri (oggi escluso); giorni lavorativi = giorni con `h_max > 0`, contati da oggi a domenica. `Σ H` = somma di `min(h_soft, h_max)` dei giorni lavorativi. | Includere oggi | Il piano non cambia mentre si registra. |
+| P3-11 | M08: lezioni di oggi = `scheduled` e `done` (non `cancelled`), ore contate una volta per lezione. Giorno di riposo con lezioni: preparazione e amministrazione calcolate, contenuti 0, avvisi `rest_day_lessons` e `overload`. | Solo `scheduled` | Il piano resta valido a lezione chiusa. |
+| P3-12 | M08: guardrail = media giornaliera di 7 giorni (categorie in `non_work_categories` escluse: `rest`, `study_own`) maggiore della media di `h_soft` in ciascuna delle ultime `wellbeing_weeks` (3) settimane. | Solo giorni lavorativi | Letterale 17.6. |
+| P3-13 | M08: capacità `C` usa `Σ h_soft` dei 7 giorni e amministrazione = `admin_hours_per_lesson_day` × giorni lavorativi; domanda `D` = somma dei quantili dei segmenti della settimana in corso (approssimazione). Senza M05 (spento, senza run o senza stime) nessuna card. | Somma esatta delle distribuzioni | Più semplice. |
+| P3-14 | M08: `dp_capacity_plan` ha righe `lesson_teach`, `lesson_prep`, `admin_comms` e `content` (aggregato, non in tassonomia); nessuna riga «totale» (si somma). | Riga `total` | Evita doppi conteggi. |
+| P3-15 | M08: categorie di tempo validate contro le tassonomie; se non ancora seminate da M02 si accettano codici ben formati. Archiviate: solo se esiste già un dato per quel giorno e categoria. | Rifiutare sempre | Primo avvio senza seed. |
+| P3-16 | M08: `content_categories` e `non_work_categories` sono parametri di configurazione. `weeks_per_month` = 4,345 è costante. | Parametri | La formula è definita nello SPEC. |
+| P3-17 | `Module.recommend(ctx)` implementato in M03 e M08 (non ancora chiamato: lo userà M12); gli oggetti `Recommendation` non vengono salvati in tabella. | Salvataggio subito | Compito di M12. |
+| P3-18 | Le config dei moduli si leggono per duck typing (`ctx.config`): la classe caricata dal registry non coincide con quella importata normalmente. | `isinstance` | Evita falsi negativi. |
+
+## Passo 4 (M09, M11, M12)
+
+| # | Scelta | Alternative | Motivo |
+|---|--------|-------------|--------|
+| P4-1 | Le firme in `recommenders.py` non erano uniformi (`lead_stale(conn, cfg, now)`, `recommendations(plan, cfg)`): il meccanismo uniforme è `Module.recommend(ctx)`, già presente in M03 e M08. `Registry.import_recommenders(id)` restituisce `Module().recommend` per i moduli che dichiarano `recommenders` nel manifest. | Cambiare le firme | Diff più piccolo, nessuna modifica a M03/M08. |
+| P4-2 | `RunContext` ha due campi opzionali, `registry` e `plane`, passati da `make_runner`: M12 ne ha bisogno per raccogliere i candidati. | Variabile globale | Nessuno stato globale (17.10). |
+| P4-3 | I parametri `None` del Config Plane richiedono `JSONType` senza `none_as_null` (JSON `null` e non SQL NULL), altrimenti il seed viola il NOT NULL di `config_entries.value`. | Valore sentinella | Un parametro «non impostato» è `null`; widget `optional_number` per la UI. |
+| P4-4 | M09: i vincoli di intervallo dei parametri opzionali stanno in `cross_validate` (non in `Param`), per non dipendere da `ge/le` su tipi `float \| None`. | `Param(min, max)` | Più sicuro con Pydantic. |
+| P4-5 | M09: la soglia di riferimento per allerte e `blocking` è quella di permanenza. Si emette una sola allerta di livello (la più alta raggiunta) più `exit_reached` e `q90_over`. Blocking se livello ≥ 100%, soglia di uscita raggiunta o q90 > soglia. | Una card per livello | Meno rumore. |
+| P4-6 | M09: finestra del bootstrap = `window_weeks` settimane complete prima di quella in corso, zeri inclusi; settimane restanti = giorni a fine anno / 7 (parte frazionaria pesata). Senza incassi nella finestra la proiezione è `insufficient`. Estimate: media, lo80 = q10, hi80 = q90, n = settimane con incassi. | Solo settimane non vuote | Non sovrastima gli incassi futuri. |
+| P4-7 | M09: `status` del prodotto-dato = `insufficient` solo se mancano coefficiente o aliquote; la proiezione ha uno stato proprio. `GET /projection` calcola al momento, `GET /snapshot` legge l'ultimo run. | Un solo stato | Serve a mostrare la card «dato mancante». |
+| P4-8 | M11: Brier con `min_decisions_for_brier` (default 1); le voci create dal feedback non hanno probabilità e restano fuori. `record_feedback_decision` esiste in M11, ma M12 inserisce in `decisions` via SQL (nessun import). | M12 chiama M11 via HTTP | Più semplice, stessa tabella. |
+| P4-9 | M12: aggiunta la colonna `status_at` a `recommendations` (non in 17.5.1) per calcolare il periodo di silenzio. Indice univoco parziale su `dedup_key` per le card `new`. | Usare `decisions.created_at` | Più diretto e robusto. |
+| P4-10 | M12: `GET /briefing` ricalcola i candidati e aggiorna le card (una sola card `new` per `dedup_key`); quelle non più proposte passano a `expired`. Il job delle 05:45 fa lo stesso. | Solo lettura dal job | Il briefing riflette i dati del momento. |
+| P4-11 | M12: sono allarmi i tipi in `alert_kinds` (default `fiscal_alert`, `overload`), «dato mancante» i tipi che finiscono con `_missing`; tutto il resto sono azioni. Gli allarmi non contano nelle 3 azioni; una card `blocking` fra le azioni sta in cima. | Un solo elenco | Struttura del briefing in 11.5. |
+| P4-12 | M12: le card eseguite non ricompaiono per `accepted_dedup_days` (7, regola di deduplicazione 11.3); rifiutate o ignorate per `cooldown_days` (14, visibili dal giorno 14). I candidati senza `dedup_key` univoco nella stessa raccolta: vince il più alto (blocking, punteggio). | Solo ignorate | Letterale 11.3 e 17.6. |
+| P4-13 | M12: `time_log_missing` (nessuna ora registrata ieri) e `lessons_missing` (nessuna lezione, di qualunque stato, negli ultimi `lessons_window_days` = 14) con `dedup_key` fissa, così il silenzio dura 14 giorni. Richiedono M08 / M02 attivi. | Chiave con la data | Altrimenti il silenzio dura un giorno. |
+| P4-14 | M12: `today` = ultimo snapshot di `dp_capacity_plan` (con `plan_on`, può essere di un giorno precedente); `None` se M08 è spento o non ha mai girato. | Calcolarlo al momento | M12 non importa codice di M08. |
+| P4-15 | Un recommender che solleva un'eccezione viene saltato e registrato nel log; i moduli con `health = errore` non vengono interrogati. | Fermare il briefing | Degrado controllato (principio 6). |
+
+## Passo 5a (frontend, infrastruttura)
+
+| # | Scelta | Alternative | Motivo |
+|---|--------|-------------|--------|
+| P5a-1 | Tailwind v4 con `@tailwindcss/vite` (dipendenza in più, fuori da 17.10). | Tailwind v3 + postcss + autoprefixer (due dipendenze in più) | Meno pacchetti; `dark:` segue già `prefers-color-scheme`. |
+| P5a-2 | Altre devDependencies minime: `@vitejs/plugin-react`, `@types/react`, `@types/react-dom`, `jsdom`, `@testing-library/{react,dom,user-event}`. React 18.3. | Test senza DOM | Necessarie per Vite e per testare ConfigForm. Versioni bloccate da package-lock. |
+| P5a-3 | Le risposte di config e moduli sono dict liberi in OpenAPI: lettura difensiva in `api/shape.ts` e `api/configSchema.ts`, verificata sul codice del backend. I corpi delle richieste usano i tipi di `schema.d.ts`. | Tipi scritti a mano | Vieta 17.7; passare ai tipi generati se il backend dichiara `response_model`. |
+| P5a-4 | Il montaggio statico esiste già in `main.py` (`settings.static_dir`); aggiunta `SPAStaticFiles` (`core/static.py`) per il fallback a `index.html` sulle rotte del frontend. Build a mano con `npm run build`; proxy `/api` di Vite in sviluppo. | Catch-all `mount_spa` | Riusa il montaggio esistente, nessun cambio al Dockerfile. |
+| P5a-5 | ConfigForm: un PUT per chiave modificata, in sequenza; motivo obbligatorio; casella di conferma per i parametri `dangerous` (campo `confirm`). Errori 422 sul campo. | Un solo salvataggio per modulo | L API accetta una chiave alla volta; il motivo alimenta lo storico. |
+| P5a-6 | Mappe e liste con `widget=weekdays` hanno sette campi lun-dom (chiavi numeriche 0-6 mostrate come giorni); le altre mappe righe chiave/valore; le liste generiche testo separato da virgole. | Solo JSON grezzo | Copre h_soft_by_weekday in entrambe le forme. |
+| P5a-7 | Inserimento rapido: `QuickIn.hours` è `dict[str, float]` (categoria→ore); categorie dalla tassonomia `time_category`. | Una sola cifra | 10.1 e 17.7: una cifra per categoria. |
+| P5a-8 | Ripristino: `to_version` = `config_version` della riga di storico (dà il nuovo valore di quella modifica); «valore di fabbrica» = `to_default`. | Calcolare il valore nel client | Semantica di `ConfigPlane.value_at`. |
+| P5a-9 | Menu solo da /api/modules (moduli accesi con `ui`), più «Impostazioni». Le rotte non note finiscono in una pagina segnaposto. | Menu fisso | Regola 17.4 punto 3. |
+| P5a-10 | Schede di Impostazioni in stato locale, non nell URL. Nessun token API nel client. | Rotte annidate | Meno codice; se `security.py` richiede un token, aggiungere l header in `client.ts`. |
+| P5a-11 | Spegnere un modulo mostra prima l'impatto a cascata (`dry_run=true`) nel confirm. | Confirm generico | Anteprima di 5.3 già offerta dal backend. |
+
+## Passo 5b (frontend, pagine)
+
+| # | Scelta | Alternative | Motivo |
+|---|--------|-------------|--------|
+| P5b-1 | Risposte senza modello in OpenAPI (piano M08, tassi M03, previsione M05, proiezione M09, calibrazione M11): `AutoView` generico che riconosce gli Estimate dalla forma `{n, mean|status}`. Colonne esplicite solo dove la forma è nota (M12, richieste e lezioni M02, decisioni M11). | Tipi scritti a mano | Vieta 17.7; da raffinare vedendo i `service.py`. |
+| P5b-2 | Grafici: SVG interno `QuantileChart` (banda 80%, linea centrale, capacità tratteggiata); le serie si riconoscono dalla forma (settimana + q10/q50/q90 o Estimate, gruppo per segmento); se non riconosciute resta la tabella. | Libreria di grafici | Vincolo del passo: nessuna nuova libreria. |
+| P5b-3 | Briefing con le 5 sezioni di 11.5: «Stato dei modelli» usa `health` del briefing più la calibrazione M11 (facoltativa); «Una domanda» è la prima voce di `missing`. | Endpoint dedicati | Il briefing già le restituisce. |
+| P5b-4 | Il feedback invia sempre `note` (null se vuota) e dopo ogni scrittura si invalidano tutte le query. | Aggiornamento mirato | Poche query, codice più semplice. |
+| P5b-5 | Chiusura lezione: le chiavi di `outcomes` sono gli `student_id`; l invio resta bloccato finché ogni partecipante ha un esito. | Esito di default «presente» | Evita chiusure involontarie. |
+| P5b-6 | Richieste: il motivo (`decline_reason`) è obbligatorio per il rifiuto, non per l accettazione. | Motivo sempre richiesto | Il motivo serve a stimare i rifiuti. |
+| P5b-7 | Lezioni: vista settimana lun-dom per giorno locale; `starts_at` inviato in ISO UTC dal campo datetime-local. | Orario senza fuso | Evita spostamenti di giorno. |
+| P5b-8 | Import: ICS e CSV letti con FileReader o incollati e inviati nel body JSON; mappatura CSV come righe campo→colonna con anteprima (`dry_run`). | Upload multipart | L API accetta solo JSON. |
+| P5b-9 | /oggi precompila il modulo di fine giornata da GET `time-logs` del giorno scelto; i valori restano visibili dopo il salvataggio. | Campi vuoti | Si vede cosa è registrato. |
+| P5b-10 | Schede locali nelle pagine con più sezioni (Studenti), senza rotte annidate. | Sotto-rotte | Come P5a-10. |

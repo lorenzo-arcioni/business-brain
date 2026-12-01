@@ -1,0 +1,15 @@
+id: M03_funnel
+name: Funnel
+version: 0.1.0
+layer: model
+depends_on: [M02_crm]
+optional_deps: []
+consumes: []
+provides: [dp.funnel_rates]
+tables_owned: [dp_funnel_rates]
+schedule: daily 05:30
+feature_flag: modules.M03_funnel.enabled
+degraded_mode: nessuna modalità degradata
+recommenders: [lead_stale]
+config_schema: config_schema.py
+ui: {route: /lead, label: Lead e funnel, order: 30}

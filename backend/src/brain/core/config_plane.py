@@ -5,7 +5,7 @@ from typing import Any, cast
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlalchemy import Connection, Engine, func, insert, select, update
+from sqlalchemy import Connection, Engine, func, insert, select, update, JSON
 
 from brain.core.db import config_entries, config_history
 
@@ -166,7 +166,12 @@ class ConfigPlane:
             existing = {r[0] for r in c.execute(select(config_entries.c.key))}
             version = max(self._version(c), 1)
             rows = [
-                {"key": f"{mid}.{f}", "value": v, "version": version, "updated_at": _now()}
+                {
+                    "key": f"{mid}.{f}",
+                    "value": JSON.NULL if v is None else v,
+                    "version": version,
+                    "updated_at": _now(),
+                }
                 for mid, schema in self._schemas.items()
                 for f, v in schema.defaults().items()
                 if f"{mid}.{f}" not in existing
@@ -198,7 +203,7 @@ class ConfigPlane:
             c.execute(
                 update(config_entries)
                 .where(config_entries.c.key == key)
-                .values(value=new_value, version=version, updated_at=_now())
+                .values(value=JSON.NULL if new_value is None else new_value, version=version, updated_at=_now())
             )
             c.execute(
                 insert(config_history).values(

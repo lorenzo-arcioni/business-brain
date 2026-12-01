@@ -6,6 +6,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
+from collections.abc import Callable
 
 import yaml
 from fastapi import APIRouter, HTTPException, Request
@@ -248,6 +249,15 @@ class Registry:
     def import_module_class(self, module_id: str) -> type | None:
         mod = self._import(module_id, "module")
         return cast(type, mod.Module) if mod is not None else None
+
+    def import_recommenders(self, module_id: str) -> Callable[[Any], list[Any]] | None:
+        """Funzione uniforme `recommend(ctx)` del modulo; None se non dichiara recommender."""
+        if not self.modules[module_id].manifest.recommenders:
+            return None
+        cls = self.import_module_class(module_id)
+        if cls is None or not hasattr(cls, "recommend"):
+            return None
+        return cast(Callable[[Any], list[Any]], cls().recommend)
 
 
 def load_flags(engine: Engine) -> dict[str, bool]:

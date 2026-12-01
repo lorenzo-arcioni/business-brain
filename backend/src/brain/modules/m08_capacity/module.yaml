@@ -1,0 +1,15 @@
+id: M08_capacity
+name: Tempo e capacità
+version: 0.1.0
+layer: decision
+depends_on: [M02_crm]
+optional_deps: [M05_demand]
+consumes: []
+provides: [dp.capacity_plan]
+tables_owned: [time_logs, day_logs, dp_capacity_plan]
+schedule: daily 04:00
+feature_flag: modules.M08_capacity.enabled
+degraded_mode: senza M05 il confronto domanda/capacità non viene calcolato
+recommenders: [capacity_pressure, overload]
+config_schema: config_schema.py
+ui: {route: /oggi, label: Oggi, order: 10}

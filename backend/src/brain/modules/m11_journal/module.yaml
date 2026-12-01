@@ -1,0 +1,15 @@
+id: M11_journal
+name: Decision Journal
+version: 0.1.0
+layer: decision
+depends_on: []
+optional_deps: []
+consumes: []
+provides: []
+tables_owned: [decisions]
+schedule: manual
+feature_flag: modules.M11_journal.enabled
+degraded_mode: nessuna modalità degradata
+recommenders: []
+config_schema: config_schema.py
+ui: {route: /journal, label: Journal, order: 60}

@@ -1,0 +1,15 @@
+id: M12_recommender
+name: Recommendation Engine
+version: 0.1.0
+layer: decision
+depends_on: [M11_journal]
+optional_deps: [M03_funnel, M08_capacity, M09_fiscal]
+consumes: []
+provides: []
+tables_owned: [recommendations]
+schedule: daily 05:45
+feature_flag: modules.M12_recommender.enabled
+degraded_mode: mostra le raccomandazioni dei moduli disponibili
+recommenders: []
+config_schema: config_schema.py
+ui: {route: "/", label: Briefing, order: 1}

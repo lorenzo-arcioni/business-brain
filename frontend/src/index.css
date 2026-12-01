@@ -1,0 +1,6 @@
+@import "tailwindcss";
+
+/* Tema chiaro/scuro: le varianti dark: di Tailwind seguono prefers-color-scheme. */
+:root {
+  color-scheme: light dark;
+}
