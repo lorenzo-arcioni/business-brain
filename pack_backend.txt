@@ -1,0 +1,1478 @@
+=== FILE: backend/src/brain/common/types.py ===
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+Confidence = Literal["alta", "media", "bassa", "insufficiente"]
+EvidenceType = Literal["osservazionale", "sperimentale", "regola"]
+
+
+class Estimate(BaseModel):
+    """Numero stimato. Se status è «insufficient» i campi numerici sono None."""
+
+    mean: float | None = None
+    lo80: float | None = None
+    hi80: float | None = None
+    n: int
+    status: Literal["ok", "insufficient"]
+
+
+class Evidence(BaseModel):
+    label: str
+    value: str
+    estimate: Estimate | None = None
+
+
+class Recommendation(BaseModel):
+    module_id: str
+    kind: str
+    dedup_key: str
+    title: str
+    action: str
+    rationale: list[Evidence] = Field(default_factory=list)
+    expected_value: Estimate | None = None
+    effort_hours: float = 0.0
+    confidence: Confidence
+    evidence_type: EvidenceType
+    urgency_days: int | None = None
+    reversible: bool = True
+    blocking: bool = False
+    expires_at: datetime | None = None
+    config_version: int | None = None
+    module_version: str | None = None
+
+=== FILE: backend/src/brain/common/stats.py ===
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+
+from scipy.stats import beta as _beta
+
+from brain.common.types import Estimate
+
+
+def beta_posterior(successes: int, trials: int, prior_a: float, prior_b: float) -> Estimate:
+    """Posteriore Beta-Binomiale: media e intervallo credibile 80% (quantili 0,1 e 0,9)."""
+    if prior_a <= 0 or prior_b <= 0:
+        raise ValueError("I parametri del prior devono essere positivi")
+    if trials < 0 or successes < 0 or successes > trials:
+        raise ValueError("Successi e prove non coerenti")
+    a = prior_a + successes
+    b = prior_b + trials - successes
+    lo = float(_beta.ppf(0.1, a, b))
+    hi = float(_beta.ppf(0.9, a, b))
+    return Estimate(mean=a / (a + b), lo80=lo, hi80=hi, n=trials, status="ok")
+
+
+def insufficient(n: int) -> Estimate:
+    return Estimate(n=n, status="insufficient")
+
+
+def ewma_levels(values: Sequence[float], alpha: float) -> list[float]:
+    """Livello della media mobile esponenziale dopo ogni osservazione (il primo = prima osservazione)."""
+    if not values:
+        raise ValueError("Serie vuota")
+    if not 0 < alpha <= 1:
+        raise ValueError("alpha deve stare in (0, 1]")
+    levels = [float(values[0])]
+    for v in values[1:]:
+        levels.append(alpha * float(v) + (1 - alpha) * levels[-1])
+    return levels
+
+
+def ewma(values: Sequence[float], alpha: float) -> float:
+    return ewma_levels(values, alpha)[-1]
+
+
+def log_ratio_std(observed: Sequence[float], predicted: Sequence[float], min_sigma: float) -> float:
+    """Deviazione standard dei log(osservato/previsto) (solo coppie positive), con un minimo."""
+    ratios = [math.log(o / p) for o, p in zip(observed, predicted) if o > 0 and p > 0]
+    if len(ratios) < 2:
+        return min_sigma
+    mean = sum(ratios) / len(ratios)
+    var = sum((r - mean) ** 2 for r in ratios) / (len(ratios) - 1)
+    return max(math.sqrt(var), min_sigma)
+
+=== FILE: backend/src/brain/common/timeutils.py ===
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+ROME = ZoneInfo("Europe/Rome")
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def as_utc(dt: datetime) -> datetime:
+    """Un datetime naive (es. letto da SQLite) è considerato UTC."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def local_date(dt: datetime) -> date:
+    return as_utc(dt).astimezone(ROME).date()
+
+
+def monday_of(d: date) -> date:
+    return d - timedelta(days=d.weekday())
+
+
+def week_start(dt: datetime) -> date:
+    return monday_of(local_date(dt))
+
+=== FILE: backend/src/brain/core/static.py ===
+"""File statici del frontend con fallback a index.html per le rotte della SPA."""
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import Response
+from starlette.staticfiles import StaticFiles
+from starlette.types import Scope
+
+
+class SPAStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as e:
+            if e.status_code != 404 or path.startswith("api/"):
+                raise
+            return await super().get_response("index.html", scope)
+
+=== FILE: backend/pyproject.toml ===
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "brain"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.30,<1",
+  "sqlalchemy>=2.0,<3",
+  "alembic>=1.13,<2",
+  "psycopg[binary]>=3.2,<4",
+  "pydantic>=2.8,<3",
+  "pydantic-settings>=2.4,<3",
+  "apscheduler>=3.10,<4",
+  "numpy>=2.0,<3",
+  "scipy>=1.13,<2",
+  "pyyaml>=6,<7",
+  "cryptography>=43",
+  "icalendar>=6,<7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8,<9",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "httpx2>=2.17.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+brain = ["modules/*/module.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "src/brain/modules"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.mypy]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["brain.core.*", "brain.common.*"]
+disallow_untyped_defs = true
+disallow_any_generics = true
+warn_return_any = true
+
+=== FILE: backend/src/brain/modules/m02_crm/lessons.py ===
+"""Logica di M02: lezioni, partecipanti, richieste e ore insegnate."""
+from __future__ import annotations
+
+import uuid
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import Connection, delete, insert, select, update
+
+from brain.common.timeutils import as_utc, local_date, utc_now, week_start
+from brain.modules.m02_crm import models as m
+from brain.modules.m02_crm.service import (
+    TO_COMPLETE, Conflict, Invalid, NotFound, check_code, dec, money, need, row_of,
+)
+
+OUTCOMES = ("attended", "no_show", "cancelled")
+
+
+def _paying(charge_no_show: bool) -> set[str]:
+    return {"attended", "no_show"} if charge_no_show else {"attended"}
+
+
+def _parts_by_lesson(conn: Connection, ids: list[uuid.UUID]) -> dict[uuid.UUID, list[dict[str, Any]]]:
+    out: dict[uuid.UUID, list[dict[str, Any]]] = defaultdict(list)
+    if not ids:
+        return out
+    q = (select(m.lesson_participants, m.people.c.pseudonym)
+         .join(m.people, m.people.c.id == m.lesson_participants.c.student_id)
+         .where(m.lesson_participants.c.lesson_id.in_(ids)).order_by(m.people.c.pseudonym))
+    for r in conn.execute(q).mappings():
+        out[r["lesson_id"]].append(dict(r))
+    return out
+
+
+def lesson_out(r: dict[str, Any], parts: list[dict[str, Any]], charge_no_show: bool) -> dict[str, Any]:
+    paying = _paying(charge_no_show)
+    due = sum((dec(p["price_eur"]) for p in parts if p["status"] in paying), Decimal("0.00"))
+    return {
+        "id": r["id"], "starts_at": as_utc(r["starts_at"]), "duration_min": r["duration_min"],
+        "hours": round(r["duration_min"] / 60, 2),  # ore insegnate: una volta per lezione
+        "segment_code": r["segment_code"], "format_code": r["format_code"], "topic": r["topic"],
+        "status": r["status"], "cancelled_by": r["cancelled_by"], "external_uid": r["external_uid"],
+        "due_eur": float(due) if r["status"] == "done" else None,
+        "incomplete": TO_COMPLETE in (r["segment_code"], r["format_code"]) or not parts,
+        "participants": [{"student_id": p["student_id"], "pseudonym": p["pseudonym"],
+                          "price_eur": float(dec(p["price_eur"])), "status": p["status"]} for p in parts],
+    }
+
+
+def get_lesson(conn: Connection, lesson_id: uuid.UUID, charge_no_show: bool = False) -> dict[str, Any]:
+    r = row_of(conn, m.lessons, lesson_id)
+    if r is None:
+        raise NotFound("Lezione non trovata")
+    return lesson_out(r, _parts_by_lesson(conn, [lesson_id])[lesson_id], charge_no_show)
+
+
+def list_lessons(conn: Connection, *, date_from: date | None = None, date_to: date | None = None,
+                 status: str | None = None, charge_no_show: bool = False) -> list[dict[str, Any]]:
+    q = select(m.lessons).order_by(m.lessons.c.starts_at)
+    if status:
+        q = q.where(m.lessons.c.status == status)
+    rows = [dict(r) for r in conn.execute(q).mappings()]
+    rows = [r for r in rows if (date_from is None or local_date(r["starts_at"]) >= date_from)
+            and (date_to is None or local_date(r["starts_at"]) <= date_to)]
+    parts = _parts_by_lesson(conn, [r["id"] for r in rows])
+    return [lesson_out(r, parts[r["id"]], charge_no_show) for r in rows]
+
+
+def _add_participants(conn: Connection, lesson_id: uuid.UUID, participants: list[dict[str, Any]]) -> None:
+    seen: set[uuid.UUID] = set()
+    for p in participants:
+        sid = p["student_id"]
+        if sid in seen:
+            raise Invalid("Partecipante duplicato")
+        seen.add(sid)
+        need(conn, m.students, sid, "Studente")
+        price = dec(p["price_eur"])
+        if price < 0:
+            raise Invalid("Il prezzo non può essere negativo")
+        conn.execute(insert(m.lesson_participants).values(lesson_id=lesson_id, student_id=sid,
+                                                          price_eur=price, status="booked"))
+
+
+def create_lesson(conn: Connection, *, starts_at: datetime, duration_min: int, segment_code: str,
+                  format_code: str, topic: str | None = None, participants: list[dict[str, Any]] | None = None,
+                  charge_no_show: bool = False) -> dict[str, Any]:
+    if duration_min <= 0:
+        raise Invalid("La durata deve essere positiva")
+    check_code(conn, "segment", segment_code)
+    check_code(conn, "lesson_format", format_code)
+    lid = uuid.uuid4()
+    conn.execute(insert(m.lessons).values(id=lid, starts_at=as_utc(starts_at), duration_min=duration_min,
+                                          segment_code=segment_code, format_code=format_code, topic=topic,
+                                          status="scheduled", created_at=utc_now()))
+    _add_participants(conn, lid, participants or [])
+    return get_lesson(conn, lid, charge_no_show)
+
+
+def _scheduled(conn: Connection, lesson_id: uuid.UUID) -> dict[str, Any]:
+    r = row_of(conn, m.lessons, lesson_id)
+    if r is None:
+        raise NotFound("Lezione non trovata")
+    if r["status"] != "scheduled":
+        raise Conflict("La lezione non è più programmata")
+    return r
+
+
+def update_lesson(conn: Connection, lesson_id: uuid.UUID, fields: dict[str, Any],
+                  charge_no_show: bool = False) -> dict[str, Any]:
+    cur = _scheduled(conn, lesson_id)
+    if fields.get("segment_code") is not None:
+        check_code(conn, "segment", fields["segment_code"], current=cur["segment_code"])
+    if fields.get("format_code") is not None:
+        check_code(conn, "lesson_format", fields["format_code"], current=cur["format_code"])
+    vals = {k: v for k, v in fields.items() if k in ("segment_code", "format_code", "topic")}
+    if vals:
+        conn.execute(update(m.lessons).where(m.lessons.c.id == lesson_id).values(**vals))
+    return get_lesson(conn, lesson_id, charge_no_show)
+
+
+def set_participants(conn: Connection, lesson_id: uuid.UUID, participants: list[dict[str, Any]],
+                     charge_no_show: bool = False) -> dict[str, Any]:
+    _scheduled(conn, lesson_id)
+    conn.execute(delete(m.lesson_participants).where(m.lesson_participants.c.lesson_id == lesson_id))
+    _add_participants(conn, lesson_id, participants)
+    return get_lesson(conn, lesson_id, charge_no_show)
+
+
+def close_lesson(conn: Connection, lesson_id: uuid.UUID, outcomes: dict[uuid.UUID, str],
+                 charge_no_show: bool = False) -> dict[str, Any]:
+    _scheduled(conn, lesson_id)
+    ids = {p["student_id"] for p in _parts_by_lesson(conn, [lesson_id])[lesson_id]}
+    if not ids:
+        raise Invalid("La lezione non ha partecipanti: aggiungili prima di chiuderla")
+    if set(outcomes) != ids:
+        raise Invalid("Serve l'esito di ogni partecipante, e solo dei partecipanti")
+    if any(o not in OUTCOMES for o in outcomes.values()):
+        raise Invalid("Esito non valido")
+    if all(o == "cancelled" for o in outcomes.values()):
+        raise Invalid("Tutti i partecipanti hanno annullato: usa «Annulla lezione»")
+    for sid, outcome in outcomes.items():
+        conn.execute(update(m.lesson_participants).where(
+            m.lesson_participants.c.lesson_id == lesson_id, m.lesson_participants.c.student_id == sid
+        ).values(status=outcome))
+    conn.execute(update(m.lessons).where(m.lessons.c.id == lesson_id).values(status="done"))
+    return get_lesson(conn, lesson_id, charge_no_show)
+
+
+def cancel_lesson(conn: Connection, lesson_id: uuid.UUID, cancelled_by: str,
+                  charge_no_show: bool = False) -> dict[str, Any]:
+    _scheduled(conn, lesson_id)
+    if cancelled_by not in ("student", "teacher"):
+        raise Invalid("cancelled_by deve essere «student» o «teacher»")
+    conn.execute(update(m.lesson_participants).where(m.lesson_participants.c.lesson_id == lesson_id)
+                 .values(status="cancelled"))
+    conn.execute(update(m.lessons).where(m.lessons.c.id == lesson_id)
+                 .values(status="cancelled", cancelled_by=cancelled_by))
+    return get_lesson(conn, lesson_id, charge_no_show)
+
+
+def weekly_stats(conn: Connection, *, date_from: date | None = None, date_to: date | None = None,
+                 charge_no_show: bool = False) -> list[dict[str, Any]]:
+    """Ore insegnate (una volta per lezione) e dovuto per settimana (lunedì) e segmento."""
+    rows = conn.execute(select(m.lessons).where(m.lessons.c.status == "done")).mappings().all()
+    parts = _parts_by_lesson(conn, [r["id"] for r in rows])
+    paying = _paying(charge_no_show)
+    acc: dict[tuple[date, str], dict[str, Any]] = {}
+    for r in rows:
+        day = local_date(r["starts_at"])
+        if (date_from and day < date_from) or (date_to and day > date_to):
+            continue
+        a = acc.setdefault((week_start(r["starts_at"]), r["segment_code"]),
+                           {"minutes": 0, "due": Decimal("0.00"), "lessons": 0})
+        a["minutes"] += r["duration_min"]
+        a["due"] += sum((dec(p["price_eur"]) for p in parts[r["id"]] if p["status"] in paying), Decimal("0.00"))
+        a["lessons"] += 1
+    return [{"week_start": k[0], "segment_code": k[1], "hours": round(v["minutes"] / 60, 2),
+             "due_eur": float(v["due"]), "lessons": v["lessons"]} for k, v in sorted(acc.items())]
+
+
+# ---- richieste di lezione ----
+def _request_out(r: dict[str, Any]) -> dict[str, Any]:
+    return money(r, "requested_hours")
+
+
+def create_request(conn: Connection, *, person_id: uuid.UUID, segment_code: str, requested_hours: Decimal,
+                   requested_week: date, note: str | None = None,
+                   created_at: datetime | None = None) -> dict[str, Any]:
+    need(conn, m.people, person_id, "Persona")
+    check_code(conn, "segment", segment_code)
+    if dec(requested_hours) <= 0:
+        raise Invalid("Le ore richieste devono essere positive")
+    if requested_week.weekday() != 0:
+        raise Invalid("La settimana richiesta deve essere indicata con il lunedì")
+    rid = uuid.uuid4()
+    conn.execute(insert(m.lesson_requests).values(
+        id=rid, created_at=as_utc(created_at) if created_at else utc_now(), person_id=person_id,
+        segment_code=segment_code, requested_hours=dec(requested_hours), requested_week=requested_week,
+        outcome="open", note=note))
+    return _request_out(need(conn, m.lesson_requests, rid, "Richiesta"))
+
+
+def list_requests(conn: Connection, outcome: str | None = None) -> list[dict[str, Any]]:
+    q = (select(m.lesson_requests, m.people.c.pseudonym)
+         .join(m.people, m.people.c.id == m.lesson_requests.c.person_id)
+         .order_by(m.lesson_requests.c.requested_week.desc(), m.lesson_requests.c.created_at.desc()))
+    if outcome:
+        q = q.where(m.lesson_requests.c.outcome == outcome)
+    return [_request_out(dict(r)) for r in conn.execute(q).mappings()]
+
+
+def resolve_request(conn: Connection, request_id: uuid.UUID, *, outcome: str,
+                    decline_reason_code: str | None = None, lesson_id: uuid.UUID | None = None,
+                    note: str | None = None) -> dict[str, Any]:
+    cur = row_of(conn, m.lesson_requests, request_id)
+    if cur is None:
+        raise NotFound("Richiesta non trovata")
+    if cur["outcome"] != "open":
+        raise Conflict("La richiesta non è più aperta")
+    vals: dict[str, Any] = {"outcome": outcome, "decline_reason_code": None, "lesson_id": None}
+    if note is not None:
+        vals["note"] = note
+    if outcome == "accepted":
+        if lesson_id is None:
+            raise Invalid("Per accettare serve la lezione collegata")
+        need(conn, m.lessons, lesson_id, "Lezione")
+        vals["lesson_id"] = lesson_id
+    elif outcome == "declined":
+        if not decline_reason_code:
+            raise Invalid("Il motivo del rifiuto è obbligatorio")
+        check_code(conn, "decline_reason", decline_reason_code)
+        vals["decline_reason_code"] = decline_reason_code
+    elif outcome != "expired":
+        raise Invalid("Esito non valido")
+    conn.execute(update(m.lesson_requests).where(m.lesson_requests.c.id == request_id).values(**vals))
+    return _request_out(need(conn, m.lesson_requests, request_id, "Richiesta"))
+
+
+def expire_requests(conn: Connection, days: int, now: datetime | None = None) -> int:
+    cutoff = (now or utc_now()) - timedelta(days=days)
+    res = conn.execute(update(m.lesson_requests).where(
+        m.lesson_requests.c.outcome == "open", m.lesson_requests.c.created_at < cutoff).values(outcome="expired"))
+    return int(res.rowcount)
+
+=== FILE: backend/src/brain/modules/m02_crm/module.py ===
+from __future__ import annotations
+
+from typing import Any
+
+from brain.core.scheduler import RunContext
+from brain.modules.m02_crm import lessons, service
+
+
+class Module:
+    """Job notturno: semina le tassonomie mancanti e fa scadere le richieste aperte troppo vecchie."""
+
+    def run(self, ctx: RunContext) -> dict[str, Any]:
+        days = int(getattr(ctx.config, "request_expiry_days", 14))
+        with ctx.engine.begin() as conn:
+            seeded = service.seed_taxonomies(conn)
+            expired = lessons.expire_requests(conn, days)
+        return {"taxonomies_seeded": seeded, "requests_expired": expired}
+
+=== FILE: backend/src/brain/modules/m02_crm/config_schema.py ===
+from brain.core.config_plane import ModuleConfig, Param
+
+
+class CrmConfig(ModuleConfig):
+    charge_no_show: bool = Param(
+        False, label="Addebita le lezioni a cui lo studente non si presenta", group="Lezioni",
+        help="Se attivo, i no-show entrano nel dovuto della lezione.")
+    request_expiry_days: int = Param(
+        14, min=1, max=365, unit="giorni", label="Scadenza delle richieste aperte", group="Richieste",
+        help="Le richieste ancora aperte dopo questo periodo passano a «scaduta».")
+
+=== FILE: backend/src/brain/modules/m03_funnel/module.py ===
+from __future__ import annotations
+
+from typing import Any, cast
+
+from sqlalchemy import insert
+
+from brain.common.timeutils import utc_now
+from brain.common.types import Recommendation
+from brain.core.scheduler import RunContext
+from brain.modules.m03_funnel import recommenders, service
+from brain.modules.m03_funnel.config_schema import FunnelConfig
+from brain.modules.m03_funnel.models import dp_funnel_rates
+
+
+def _cfg(ctx: RunContext) -> FunnelConfig:
+    return cast(FunnelConfig, ctx.config) if ctx.config is not None else FunnelConfig()
+
+
+class Module:
+    def run(self, ctx: RunContext) -> dict[str, Any]:
+        with ctx.engine.begin() as conn:
+            rows = service.compute_rates(service.load_leads(conn), _cfg(ctx), utc_now())
+            if rows:
+                conn.execute(insert(dp_funnel_rates), [{**r, "run_id": ctx.run_id} for r in rows])
+        return {"rows": len(rows)}
+
+    def recommend(self, ctx: RunContext) -> list[Recommendation]:
+        with ctx.engine.connect() as conn:
+            return recommenders.lead_stale(conn, _cfg(ctx), utc_now())
+
+=== FILE: backend/src/brain/modules/m03_funnel/models.py ===
+from __future__ import annotations
+
+from sqlalchemy import CheckConstraint, Column, ForeignKey, Integer, Table, Text, Uuid
+
+from brain.common.dp import Num
+from brain.core.db import metadata
+
+dp_funnel_rates = Table(
+    "dp_funnel_rates", metadata,
+    Column("run_id", Uuid, ForeignKey("model_runs.id"), nullable=False, index=True),
+    Column("source_code", Text, nullable=False), Column("segment_code", Text, nullable=False),
+    Column("stage", Text, nullable=False),
+    Column("successes", Integer, nullable=False), Column("trials", Integer, nullable=False),
+    Column("mean", Num), Column("lo80", Num), Column("hi80", Num),
+    Column("status", Text, nullable=False),
+    CheckConstraint("stage IN ('lead_to_trial','trial_to_paying')", name="ck_dp_funnel_stage"),
+)
+
+=== FILE: backend/src/brain/modules/m03_funnel/router.py ===
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Request
+
+from brain.common.timeutils import utc_now
+from brain.modules.m03_funnel import recommenders, service
+
+router = APIRouter(tags=["funnel"])
+
+
+@router.get("/rates")
+def get_rates(request: Request) -> Any:
+    with request.app.state.engine.connect() as conn:
+        return service.read_rates(conn)
+
+
+@router.get("/stale")
+def get_stale(request: Request) -> Any:
+    cfg = request.app.state.plane.snapshot(service.MODULE_ID)
+    with request.app.state.engine.connect() as conn:
+        return [r.model_dump(mode="json") for r in recommenders.lead_stale(conn, cfg, utc_now())]
+
+=== FILE: backend/src/brain/modules/m03_funnel/recommenders.py ===
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import Connection
+
+from brain.common.types import Evidence, Recommendation
+from brain.modules.m03_funnel.config_schema import FunnelConfig
+from brain.modules.m03_funnel.service import MODULE_ID, stale_leads
+
+TEMPLATE_LEAD_STALE = "Ricontatta {pseudonym}: nessun contatto da {days} giorni, lead da {source}."
+ACTION_LEAD_STALE = "Scrivi o chiama oggi e registra il contatto."
+
+
+def lead_stale(conn: Connection, cfg: FunnelConfig, now: datetime) -> list[Recommendation]:
+    out: list[Recommendation] = []
+    for s in stale_leads(conn, cfg, now):
+        out.append(Recommendation(
+            module_id=MODULE_ID, kind="lead_stale", dedup_key=f"lead_stale:{s['lead_id']}",
+            title=TEMPLATE_LEAD_STALE.format(pseudonym=s["pseudonym"], days=s["days"], source=s["source_code"]),
+            action=ACTION_LEAD_STALE,
+            rationale=[Evidence(label="Giorni dall'ultimo contatto", value=str(s["days"])),
+                       Evidence(label="Fonte", value=s["source_code"]),
+                       Evidence(label="Segmento", value=s["segment_code"])],
+            effort_hours=0.1, confidence="media", evidence_type="regola", urgency_days=1))
+    return out
+
+=== FILE: backend/src/brain/modules/m05_demand/module.py ===
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, cast
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import insert
+
+from brain.core.db import get_settings
+from brain.core.scheduler import RunContext
+from brain.modules.m05_demand import service
+from brain.modules.m05_demand.config_schema import DemandConfig
+from brain.modules.m05_demand.models import dp_demand_forecast
+
+
+class Module:
+    def run(self, ctx: RunContext) -> dict[str, Any]:
+        cfg = cast(DemandConfig, ctx.config) if ctx.config is not None else DemandConfig()
+        today = datetime.now(ZoneInfo(get_settings().tz)).date()
+        with ctx.engine.begin() as conn:
+            rows = service.compute_forecast(conn, cfg, today)
+            if rows:
+                conn.execute(insert(dp_demand_forecast), [{**r, "run_id": ctx.run_id} for r in rows])
+        statuses = {s: sum(1 for r in rows if r["status"] == s) for s in {r["status"] for r in rows}}
+        return {"rows": len(rows), "by_status": statuses}
+
+=== FILE: backend/src/brain/modules/m05_demand/models.py ===
+from __future__ import annotations
+
+from sqlalchemy import Column, Date, ForeignKey, Table, Text, Uuid
+
+from brain.common.dp import Num
+from brain.core.db import metadata
+
+dp_demand_forecast = Table(
+    "dp_demand_forecast", metadata,
+    Column("run_id", Uuid, ForeignKey("model_runs.id"), nullable=False, index=True),
+    Column("week_start", Date, nullable=False), Column("segment_code", Text, nullable=False),
+    Column("q10", Num), Column("q50", Num), Column("q90", Num),
+    Column("status", Text, nullable=False),  # ok | insufficient | fallback
+)
+
+=== FILE: backend/src/brain/modules/m05_demand/router.py ===
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Request
+
+from brain.modules.m05_demand import service
+
+router = APIRouter(tags=["demand"])
+
+
+@router.get("/forecast")
+def get_forecast(request: Request) -> Any:
+    with request.app.state.engine.connect() as conn:
+        return service.read_forecast(conn)
+
+=== FILE: backend/src/brain/modules/m08_capacity/module.py ===
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, cast
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import insert
+
+from brain.common.types import Recommendation
+from brain.core.db import get_settings
+from brain.core.scheduler import RunContext
+from brain.modules.m08_capacity import recommenders, service
+from brain.modules.m08_capacity.config_schema import CapacityConfig
+from brain.modules.m08_capacity.models import dp_capacity_plan
+
+NOTES = {"lesson_teach": "ore di lezione programmate", "lesson_prep": "preparazione",
+         "admin_comms": "amministrazione", "content": "contenuti (aggregato)"}
+
+
+def _setup(ctx: RunContext) -> tuple[CapacityConfig, ZoneInfo]:
+    cfg = cast(CapacityConfig, ctx.config) if ctx.config is not None else CapacityConfig()
+    return cfg, ZoneInfo(get_settings().tz)
+
+
+class Module:
+    def run(self, ctx: RunContext) -> dict[str, Any]:
+        cfg, tz = _setup(ctx)
+        with ctx.engine.begin() as conn:
+            plan = service.build_plan(conn, cfg, datetime.now(tz).date(), tz)
+            conn.execute(insert(dp_capacity_plan), [
+                {"run_id": ctx.run_id, "plan_on": plan["plan_on"], "category_code": k, "hours": v,
+                 "note": NOTES[k]} for k, v in plan["hours"].items()])
+        return {"plan_on": plan["plan_on"].isoformat(), "total_h": plan["total_h"], "alerts": plan["alerts"]}
+
+    def recommend(self, ctx: RunContext) -> list[Recommendation]:
+        cfg, tz = _setup(ctx)
+        with ctx.engine.connect() as conn:
+            return recommenders.recommendations(service.build_plan(conn, cfg, datetime.now(tz).date(), tz), cfg)
+
+=== FILE: backend/src/brain/modules/m08_capacity/models.py ===
+from __future__ import annotations
+
+import uuid
+
+from sqlalchemy import (
+    CheckConstraint, Column, Date, ForeignKey, Numeric, SmallInteger, Table, Text, UniqueConstraint, Uuid,
+)
+
+from brain.common.dp import Num
+from brain.core.db import metadata
+
+day_logs = Table(
+    "day_logs", metadata,
+    Column("log_on", Date, primary_key=True), Column("energy", SmallInteger), Column("note", Text),
+    CheckConstraint("energy BETWEEN 1 AND 5", name="ck_day_logs_energy"),
+)
+
+time_logs = Table(
+    "time_logs", metadata,
+    Column("id", Uuid, primary_key=True, default=uuid.uuid4),
+    Column("log_on", Date, nullable=False), Column("category_code", Text, nullable=False),
+    Column("hours", Numeric(4, 2, asdecimal=False), nullable=False),
+    Column("source", Text, nullable=False, default="manual"),
+    UniqueConstraint("log_on", "category_code", "source", name="uq_time_logs_day_cat_src"),
+    CheckConstraint("hours >= 0 AND hours <= 24", name="ck_time_logs_hours"),
+    CheckConstraint("source IN ('manual','calendar')", name="ck_time_logs_source"),
+)
+
+dp_capacity_plan = Table(
+    "dp_capacity_plan", metadata,
+    Column("run_id", Uuid, ForeignKey("model_runs.id"), nullable=False, index=True),
+    Column("plan_on", Date, nullable=False), Column("category_code", Text, nullable=False),
+    Column("hours", Num), Column("note", Text),
+)
+
+=== FILE: backend/src/brain/modules/m08_capacity/router.py ===
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, HTTPException, Query, Request
+
+from brain.core.db import get_settings
+from brain.modules.m08_capacity import service
+from brain.modules.m08_capacity.schemas import QuickIn
+
+router = APIRouter(tags=["capacity"])
+MODULE_ID = "M08_capacity"
+
+
+def _tz() -> ZoneInfo:
+    return ZoneInfo(get_settings().tz)
+
+
+@router.post("/time-logs/quick")
+def post_quick(body: QuickIn, request: Request) -> Any:
+    day = body.log_on or datetime.now(_tz()).date()
+    try:
+        with request.app.state.engine.begin() as conn:
+            service.save_quick(conn, day, body.hours, body.energy, body.note)
+    except service.InvalidInput as e:
+        raise HTTPException(422, str(e)) from e
+    with request.app.state.engine.connect() as conn:
+        return service.list_logs(conn, day, day)
+
+
+@router.get("/time-logs")
+def get_time_logs(request: Request, date_from: date | None = Query(None, alias="from"),
+                  date_to: date | None = Query(None, alias="to")) -> Any:
+    end = date_to or datetime.now(_tz()).date()
+    with request.app.state.engine.connect() as conn:
+        return service.list_logs(conn, date_from or end - timedelta(days=6), end)
+
+
+@router.get("/plan")
+def get_plan(request: Request, on: date | None = None) -> Any:
+    cfg = request.app.state.plane.snapshot(MODULE_ID)
+    tz = _tz()
+    with request.app.state.engine.connect() as conn:
+        return service.build_plan(conn, cfg, on or datetime.now(tz).date(), tz)
+
+=== FILE: backend/src/brain/modules/m08_capacity/schemas.py ===
+from __future__ import annotations
+
+from datetime import date
+
+from pydantic import BaseModel, Field
+
+
+class QuickIn(BaseModel):
+    log_on: date | None = None
+    hours: dict[str, float] = {}
+    energy: int | None = Field(default=None, ge=1, le=5)
+    note: str | None = None
+
+=== FILE: backend/src/brain/modules/m08_capacity/plan.py ===
+"""M08: regole di 17.6 come funzioni pure (nessun accesso al DB)."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+
+WEEKS_PER_MONTH = 4.345
+EPS = 1e-9
+
+
+@dataclass
+class DayPlan:
+    h_target: float
+    lesson_h: float
+    prep_h: float
+    admin_h: float
+    content_h: float
+    alerts: list[str] = field(default_factory=list)
+
+    @property
+    def fixed_h(self) -> float:
+        return self.lesson_h + self.prep_h + self.admin_h
+
+    @property
+    def total_h(self) -> float:
+        return self.fixed_h + self.content_h
+
+
+def content_week_target(videos_per_month: float, hours_per_video: float, content_share: float,
+                        working_h_sum: float) -> float:
+    return max(videos_per_month * hours_per_video / WEEKS_PER_MONTH, content_share * working_h_sum)
+
+
+def compute_day(*, h_soft: float, h_max: float, lesson_h: float, prep_ratio: float, admin_per_day: float,
+                content_week: float, content_done: float, working_days_left: int,
+                wellbeing_trip: bool) -> DayPlan:
+    alerts: list[str] = []
+    target = min(h_soft, h_max) if h_max > 0 else 0.0
+    prep = prep_ratio * lesson_h
+    admin = admin_per_day if lesson_h > 0 else 0.0
+    fixed = lesson_h + prep + admin
+    if h_max <= 0 and lesson_h > 0:
+        alerts.append("rest_day_lessons")
+    if fixed > h_max + EPS:
+        alerts.append("overload")
+    residual = target - fixed
+    content = 0.0
+    if wellbeing_trip:
+        alerts.append("wellbeing")
+    elif h_max > 0 and residual > 0:
+        wanted = (content_week - content_done) / max(working_days_left, 1)
+        content = min(max(wanted, 0.0), residual)
+    return DayPlan(target, lesson_h, prep, admin, content, alerts)
+
+
+def wellbeing_tripped(daily: Mapping[date, float], today: date, soft_avg: float, weeks: int) -> bool:
+    """Vero se la media giornaliera dei 7 giorni supera soft_avg in ognuna delle ultime `weeks` settimane."""
+    for k in range(weeks):
+        end = today - timedelta(days=7 * k)
+        if sum(daily.get(end - timedelta(days=i), 0.0) for i in range(7)) / 7 <= soft_avg:
+            return False
+    return True
+
+
+def weekly_capacity(h_soft: list[float], content_week: float, admin_per_day: float, working_days: int,
+                    prep_ratio: float) -> float:
+    return max((sum(h_soft) - content_week - admin_per_day * working_days) / (1 + prep_ratio), 0.0)
+
+
+def pressure(d_q10: float, d_q90: float, capacity: float, free_ratio: float) -> str | None:
+    if d_q10 > capacity:
+        return "saturated"
+    if d_q90 < free_ratio * capacity:
+        return "free"
+    return None
+
+=== FILE: backend/src/brain/modules/m08_capacity/recommenders.py ===
+from __future__ import annotations
+
+from typing import Any
+
+from brain.common.types import Evidence, Recommendation
+from brain.modules.m08_capacity.config_schema import CapacityConfig
+
+MODULE_ID = "M08_capacity"
+TEMPLATE_SATURATED = "Domanda oltre la capacità: prevista {d} h contro {c} h disponibili."
+ACTION_SATURATED = "Valuta di alzare il prezzo o di selezionare le richieste."
+TEMPLATE_FREE = "Capacità libera: domanda prevista {d} h contro {c} h disponibili."
+ACTION_FREE = "Dedica più ore a contenuti e promozione."
+TEMPLATE_OVERLOAD = "Sovraccarico oggi: lezioni, preparazione e amministrazione richiedono {f} h, il limite è {m} h."
+ACTION_OVERLOAD = "Sposta o riduci una lezione, oppure riduci la preparazione."
+TEMPLATE_REST = "Lezioni fissate in un giorno di riposo ({f} h)."
+TEMPLATE_WELLBEING = "Da {w} settimane lavori più delle ore consigliate: i contenuti di oggi sono sospesi."
+ACTION_WELLBEING = "Programma più riposo questa settimana."
+
+
+def _f(x: float) -> str:
+    return f"{x:.1f}".replace(".", ",")
+
+
+def recommendations(plan: dict[str, Any], cfg: CapacityConfig) -> list[Recommendation]:
+    out: list[Recommendation] = []
+    wk, today = plan["week"], plan["plan_on"]
+    if wk["pressure"] and wk["demand"]:
+        d, c, sat = wk["demand"], wk["capacity_hours"], wk["pressure"] == "saturated"
+        out.append(Recommendation(
+            module_id=MODULE_ID, kind="capacity_pressure", dedup_key=f"capacity_pressure:{wk['pressure']}:{wk['monday']}",
+            title=(TEMPLATE_SATURATED if sat else TEMPLATE_FREE).format(d=_f(d["q50"]), c=_f(c)),
+            action=ACTION_SATURATED if sat else ACTION_FREE,
+            rationale=[Evidence(label="Domanda prevista (q10-q50-q90, h)",
+                                value=f"{_f(d['q10'])} - {_f(d['q50'])} - {_f(d['q90'])}"
+                                      + (" (stima manuale)" if d["fallback"] else "")),
+                       Evidence(label="Capacità di lezione settimanale (h)", value=_f(c))],
+            effort_hours=0.5, confidence="bassa" if d["fallback"] else "media", evidence_type="regola",
+            urgency_days=7, reversible=True))
+    alerts = plan["alerts"]
+    if "overload" in alerts:
+        title = (TEMPLATE_REST.format(f=_f(plan["fixed_h"])) if "rest_day_lessons" in alerts
+                 else TEMPLATE_OVERLOAD.format(f=_f(plan["fixed_h"]), m=_f(plan["h_max"])))
+        out.append(Recommendation(
+            module_id=MODULE_ID, kind="overload", dedup_key=f"overload:day:{today}", title=title,
+            action=ACTION_OVERLOAD,
+            rationale=[Evidence(label="Ore fisse oggi", value=_f(plan["fixed_h"])),
+                       Evidence(label="Limite massimo", value=_f(plan["h_max"]))],
+            effort_hours=0.25, confidence="alta", evidence_type="regola", urgency_days=0))
+    if "wellbeing" in alerts:
+        out.append(Recommendation(
+            module_id=MODULE_ID, kind="overload", dedup_key=f"overload:wellbeing:{wk['monday']}",
+            title=TEMPLATE_WELLBEING.format(w=cfg.wellbeing_weeks), action=ACTION_WELLBEING,
+            rationale=[Evidence(label="Settimane consecutive sopra le ore consigliate",
+                                value=str(cfg.wellbeing_weeks))],
+            effort_hours=0.0, confidence="alta", evidence_type="regola", urgency_days=0))
+    return out
+
+=== FILE: backend/src/brain/modules/m09_fiscal/module.py ===
+from __future__ import annotations
+
+from typing import Any, cast
+
+from sqlalchemy import insert
+
+from brain.common.types import Recommendation
+from brain.core.scheduler import RunContext
+from brain.modules.m09_fiscal import recommenders, service
+from brain.modules.m09_fiscal.config_schema import FiscalConfig
+from brain.modules.m09_fiscal.models import dp_fiscal_projection
+
+
+def _cfg(ctx: RunContext) -> FiscalConfig:
+    return cast(FiscalConfig, ctx.config) if ctx.config is not None else FiscalConfig()
+
+
+class Module:
+    def run(self, ctx: RunContext) -> dict[str, Any]:
+        with ctx.engine.begin() as conn:
+            p = service.build_projection(conn, _cfg(ctx), service.local_today())
+            conn.execute(insert(dp_fiscal_projection).values(
+                run_id=ctx.run_id, year=p["year"], collected_eur=p["collected_eur"],
+                projected_eur=p["projected_eur"], reserve_eur=p["reserve_eur"], thresholds=p["thresholds"],
+                status=p["status"]))
+        return {"year": p["year"], "collected_eur": p["collected_eur"], "status": p["status"]}
+
+    def recommend(self, ctx: RunContext) -> list[Recommendation]:
+        cfg = _cfg(ctx)
+        with ctx.engine.connect() as conn:
+            return recommenders.fiscal_recommendations(service.build_projection(conn, cfg, service.local_today()), cfg)
+
+=== FILE: backend/src/brain/modules/m09_fiscal/models.py ===
+from __future__ import annotations
+
+from sqlalchemy import Column, ForeignKey, Integer, Table, Text, Uuid
+
+from brain.common.dp import Num
+from brain.core.db import JSONType, metadata
+
+dp_fiscal_projection = Table(
+    "dp_fiscal_projection", metadata,
+    Column("run_id", Uuid, ForeignKey("model_runs.id"), nullable=False, index=True),
+    Column("year", Integer, nullable=False), Column("collected_eur", Num),
+    Column("projected_eur", JSONType), Column("reserve_eur", Num),
+    Column("thresholds", JSONType), Column("status", Text, nullable=False),
+)
+
+=== FILE: backend/src/brain/modules/m09_fiscal/router.py ===
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Request
+
+from brain.modules.m09_fiscal import service
+
+router = APIRouter(tags=["fiscal"])
+
+
+@router.get("/projection")
+def get_projection(request: Request) -> Any:
+    """Calcolo al momento con la configurazione attuale."""
+    cfg = request.app.state.plane.snapshot(service.MODULE_ID)
+    with request.app.state.engine.connect() as conn:
+        return service.build_projection(conn, cfg, service.local_today())
+
+
+@router.get("/snapshot")
+def get_snapshot(request: Request) -> Any:
+    """Ultimo prodotto-dati salvato dal job."""
+    with request.app.state.engine.connect() as conn:
+        return service.read_snapshot(conn)
+
+=== FILE: backend/src/brain/modules/m09_fiscal/recommenders.py ===
+from __future__ import annotations
+
+from typing import Any
+
+from brain.common.types import Evidence, Recommendation
+from brain.modules.m09_fiscal.config_schema import FiscalConfig
+
+MODULE_ID = "M09_fiscal"
+TEMPLATE_LEVEL = "Hai incassato {collected} € nell'anno: oltre il {level}% della soglia di permanenza ({threshold} €)."
+TEMPLATE_Q90 = "La proiezione prudente (q90) a fine anno è {q90} € e supera la soglia di permanenza di {threshold} €."
+TEMPLATE_EXIT = "Hai superato la soglia di uscita immediata ({threshold} €): {collected} € incassati."
+TEMPLATE_MISSING = "Parametri fiscali mancanti: {names}."
+ACTION_BLOCKING = "Parlane con il commercialista prima di accettare nuove lezioni."
+ACTION_WATCH = "Tieni sotto controllo gli incassi e parlane con il commercialista."
+ACTION_MISSING = "Imposta i parametri in Impostazioni (valori da confermare con il commercialista)."
+
+
+def _eur(x: float) -> str:
+    return f"{x:,.0f}".replace(",", ".")
+
+
+def fiscal_recommendations(proj: dict[str, Any], cfg: FiscalConfig) -> list[Recommendation]:
+    out: list[Recommendation] = []
+    th, collected = proj["thresholds"], proj["collected_eur"]
+    stay = th["stay"]["eur"]
+    base = [Evidence(label="Incassato nell'anno (€)", value=_eur(collected)),
+            Evidence(label="Soglia di permanenza (€)", value=_eur(stay))]
+    pj = proj["projected_eur"]
+    if pj["status"] == "ok":
+        base.append(Evidence(label="Proiezione a fine anno q10-q50-q90 (€)",
+                             value=f"{_eur(pj['q10'])} - {_eur(pj['q50'])} - {_eur(pj['q90'])}",
+                             estimate=None))
+    for a in th["alerts"]:
+        if a["code"] == "level":
+            title = TEMPLATE_LEVEL.format(collected=_eur(collected), level=round(a["level"] * 100), threshold=_eur(stay))
+            key, conf, ev = f"fiscal_alert:level:{a['level']}", "alta", "regola"
+        elif a["code"] == "exit_reached":
+            title = TEMPLATE_EXIT.format(threshold=_eur(th["exit"]["eur"]), collected=_eur(collected))
+            key, conf, ev = "fiscal_alert:exit", "alta", "regola"
+        else:
+            title = TEMPLATE_Q90.format(q90=_eur(pj["q90"]), threshold=_eur(stay))
+            key, conf, ev = "fiscal_alert:q90", "media", "osservazionale"
+        out.append(Recommendation(
+            module_id=MODULE_ID, kind="fiscal_alert", dedup_key=key, title=title,
+            action=ACTION_BLOCKING if a["blocking"] else ACTION_WATCH, rationale=base,
+            effort_hours=0.5, confidence=conf, evidence_type=ev,  # type: ignore[arg-type]
+            urgency_days=7, reversible=False, blocking=a["blocking"]))
+    if proj["missing_params"]:
+        out.append(Recommendation(
+            module_id=MODULE_ID, kind="fiscal_config_missing", dedup_key="fiscal_config_missing",
+            title=TEMPLATE_MISSING.format(names=", ".join(proj["missing_params"])), action=ACTION_MISSING,
+            rationale=[Evidence(label="Parametri non impostati", value=", ".join(proj["missing_params"]))],
+            effort_hours=0.25, confidence="alta", evidence_type="regola"))
+    return out
+
+=== FILE: backend/src/brain/modules/m11_journal/module.py ===
+from __future__ import annotations
+
+from typing import Any
+
+from brain.core.scheduler import RunContext
+from brain.modules.m11_journal import service
+
+
+class Module:
+    def run(self, ctx: RunContext) -> dict[str, Any]:
+        min_n = int(getattr(ctx.config, "min_decisions_for_brier", 1))
+        with ctx.engine.connect() as conn:
+            return service.calibration(conn, min_n)
+
+=== FILE: backend/src/brain/modules/m11_journal/models.py ===
+from __future__ import annotations
+
+import uuid
+
+from sqlalchemy import Boolean, CheckConstraint, Column, Date, Numeric, Table, Text, Uuid
+
+from brain.common.timeutils import utc_now
+from brain.core.db import TS, metadata
+
+decisions = Table(
+    "decisions", metadata,
+    Column("id", Uuid, primary_key=True, default=uuid.uuid4),
+    Column("created_at", TS, nullable=False, default=utc_now),
+    Column("question", Text, nullable=False), Column("chosen", Text, nullable=False),
+    Column("hypothesis", Text), Column("predicted_prob", Numeric(3, 2, asdecimal=False)),
+    Column("horizon_on", Date), Column("outcome", Boolean), Column("resolved_at", TS),
+    Column("recommendation_id", Uuid),
+    CheckConstraint("predicted_prob BETWEEN 0 AND 1", name="ck_decisions_prob"),
+)
+
+=== FILE: backend/src/brain/modules/m11_journal/router.py ===
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+from sqlalchemy import Connection
+
+from brain.modules.m11_journal import service as svc
+from brain.modules.m11_journal.schemas import DecisionIn, DecisionPatch, ResolveIn
+
+router = APIRouter(tags=["journal"])
+MODULE_ID = "M11_journal"
+
+
+def _call(request: Request, fn: Callable[[Connection], Any]) -> Any:
+    try:
+        with request.app.state.engine.begin() as conn:
+            return fn(conn)
+    except svc.NotFound as e:
+        raise HTTPException(404, str(e)) from e
+    except svc.Conflict as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@router.post("/decisions", status_code=201)
+def post_decision(body: DecisionIn, request: Request) -> Any:
+    return _call(request, lambda c: svc.create_decision(c, **body.model_dump()))
+
+
+@router.get("/decisions")
+def get_decisions(request: Request, resolved: bool | None = None) -> Any:
+    return _call(request, lambda c: svc.list_decisions(c, resolved))
+
+
+@router.get("/decisions/{decision_id}")
+def get_decision(decision_id: uuid.UUID, request: Request) -> Any:
+    return _call(request, lambda c: svc.get_decision(c, decision_id))
+
+
+@router.patch("/decisions/{decision_id}")
+def patch_decision(decision_id: uuid.UUID, body: DecisionPatch, request: Request) -> Any:
+    return _call(request, lambda c: svc.update_decision(c, decision_id, body.model_dump(exclude_unset=True)))
+
+
+@router.post("/decisions/{decision_id}/resolve")
+def resolve(decision_id: uuid.UUID, body: ResolveIn, request: Request) -> Any:
+    return _call(request, lambda c: svc.resolve_decision(c, decision_id, body.outcome))
+
+
+@router.delete("/decisions/{decision_id}")
+def remove(decision_id: uuid.UUID, request: Request) -> Any:
+    _call(request, lambda c: svc.delete_decision(c, decision_id))
+    return {"deleted": str(decision_id)}
+
+
+@router.get("/calibration")
+def get_calibration(request: Request) -> Any:
+    cfg = request.app.state.plane.snapshot(MODULE_ID)
+    return _call(request, lambda c: svc.calibration(c, cfg.min_decisions_for_brier))
+
+=== FILE: backend/src/brain/modules/m11_journal/schemas.py ===
+from __future__ import annotations
+
+import uuid
+from datetime import date
+
+from pydantic import BaseModel, Field
+
+
+class DecisionIn(BaseModel):
+    question: str = Field(min_length=1)
+    chosen: str = Field(min_length=1)
+    hypothesis: str | None = None
+    predicted_prob: float | None = Field(default=None, ge=0, le=1)
+    horizon_on: date | None = None
+    recommendation_id: uuid.UUID | None = None
+
+
+class DecisionPatch(BaseModel):
+    question: str | None = Field(default=None, min_length=1)
+    chosen: str | None = Field(default=None, min_length=1)
+    hypothesis: str | None = None
+    predicted_prob: float | None = Field(default=None, ge=0, le=1)
+    horizon_on: date | None = None
+
+
+class ResolveIn(BaseModel):
+    outcome: bool
+
+=== FILE: backend/src/brain/modules/m12_recommender/collect.py ===
+"""M12: raccolta dei candidati dai recommender dei moduli (meccanismo del registry) e card «dato mancante»."""
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import Connection, Engine, select
+
+from brain.common.types import Recommendation
+from brain.core.config_plane import ConfigPlane
+from brain.core.db import get_settings, metadata, module_state
+from brain.core.registry import Registry
+from brain.core.scheduler import RunContext
+from brain.modules.m12_recommender.config_schema import RecommenderConfig
+
+log = logging.getLogger("brain.m12")
+MODULE_ID = "M12_recommender"
+TEMPLATE_TIME_MISSING = "Non risultano ore registrate per ieri ({day})."
+ACTION_TIME_MISSING = "Apri «Oggi» e inserisci le ore per categoria: bastano 30 secondi."
+TEMPLATE_LESSONS_MISSING = "Nessuna lezione registrata negli ultimi {days} giorni."
+ACTION_LESSONS_MISSING = "Importa il calendario (ICS) o inserisci le lezioni svolte."
+
+
+def generic_missing(conn: Connection, registry: Registry, cfg: RecommenderConfig, now: datetime) -> list[Recommendation]:
+    out: list[Recommendation] = []
+    st = registry.status
+    if st.get("M08_capacity") and st["M08_capacity"].enabled and "time_logs" in metadata.tables:
+        yday = now.astimezone(ZoneInfo(get_settings().tz)).date() - timedelta(days=1)
+        t = metadata.tables["time_logs"]
+        if conn.execute(select(t.c.id).where(t.c.log_on == yday).limit(1)).first() is None:
+            out.append(Recommendation(
+                module_id=MODULE_ID, kind="time_log_missing", dedup_key="time_log_missing",
+                title=TEMPLATE_TIME_MISSING.format(day=yday.strftime("%d/%m")), action=ACTION_TIME_MISSING,
+                effort_hours=0.1, confidence="alta", evidence_type="regola", urgency_days=1))
+    if st.get("M02_crm") and st["M02_crm"].enabled and "lessons" in metadata.tables:
+        t = metadata.tables["lessons"]
+        cutoff = now - timedelta(days=cfg.lessons_window_days)
+        if conn.execute(select(t.c.id).where(t.c.starts_at >= cutoff, t.c.starts_at <= now).limit(1)).first() is None:
+            out.append(Recommendation(
+                module_id=MODULE_ID, kind="lessons_missing", dedup_key="lessons_missing",
+                title=TEMPLATE_LESSONS_MISSING.format(days=cfg.lessons_window_days),
+                action=ACTION_LESSONS_MISSING, effort_hours=0.1, confidence="alta", evidence_type="regola",
+                urgency_days=3))
+    return out
+
+
+def collect_candidates(engine: Engine, registry: Registry, plane: ConfigPlane, now: datetime) -> list[Recommendation]:
+    """Chiama recommend(ctx) dei moduli abilitati, con recommender dichiarati e non in errore."""
+    cv = plane.config_version()
+    out: list[Recommendation] = []
+    with engine.connect() as conn:
+        health = {r.module_id: r.health for r in conn.execute(select(module_state))}
+    for mid in registry.order:
+        st = registry.status.get(mid)
+        if mid == MODULE_ID or st is None or not st.enabled or health.get(mid) == "errore":
+            continue
+        fn = registry.import_recommenders(mid)
+        if fn is None:
+            continue
+        info = registry.modules[mid]
+        cfg = plane.snapshot(mid) if info.manifest.config_schema else None
+        try:
+            recs = fn(RunContext(engine, cfg, uuid.uuid4(), cv, registry, plane))
+        except Exception:  # un recommender rotto non deve fermare il briefing
+            log.exception("recommender fallito: %s", mid)
+            continue
+        out += [r.model_copy(update={"config_version": cv, "module_version": info.manifest.version}) for r in recs]
+    with engine.connect() as conn:
+        out += generic_missing(conn, registry, plane.snapshot(MODULE_ID), now)
+    return out
+
+=== FILE: backend/src/brain/modules/m12_recommender/module.py ===
+from __future__ import annotations
+
+from typing import Any, cast
+
+from brain.common.timeutils import utc_now
+from brain.core.scheduler import RunContext
+from brain.modules.m12_recommender import collect, service
+from brain.modules.m12_recommender.config_schema import RecommenderConfig
+
+
+class Module:
+    """Job mattutino: raccoglie i candidati e aggiorna le card (il briefing le legge dal DB)."""
+
+    def run(self, ctx: RunContext) -> dict[str, Any]:
+        if ctx.registry is None or ctx.plane is None:
+            return {"skipped": "registry non disponibile nel contesto"}
+        cfg = cast(RecommenderConfig, ctx.config) if ctx.config is not None else RecommenderConfig()
+        now = utc_now()
+        candidates = collect.collect_candidates(ctx.engine, ctx.registry, ctx.plane, now)
+        with ctx.engine.begin() as conn:
+            stored = service.store_candidates(conn, cfg, candidates, now, ctx.config_version)
+        return {"candidates": len(candidates), "stored": stored}
+
+=== FILE: backend/src/brain/modules/m12_recommender/models.py ===
+from __future__ import annotations
+
+import uuid
+
+from sqlalchemy import Boolean, CheckConstraint, Column, Index, Integer, Numeric, Table, Text, Uuid, text
+
+from brain.common.dp import Num
+from brain.common.timeutils import utc_now
+from brain.core.db import TS, JSONType, metadata
+
+recommendations = Table(
+    "recommendations", metadata,
+    Column("id", Uuid, primary_key=True, default=uuid.uuid4),
+    Column("module_id", Text, nullable=False), Column("kind", Text, nullable=False),
+    Column("dedup_key", Text, nullable=False),
+    Column("created_at", TS, nullable=False, default=utc_now), Column("expires_at", TS),
+    Column("title", Text, nullable=False), Column("action", Text, nullable=False),
+    Column("rationale", JSONType, nullable=False), Column("expected_value", JSONType),
+    Column("effort_hours", Numeric(4, 2, asdecimal=False), nullable=False, default=0),
+    Column("confidence", Text, nullable=False), Column("evidence_type", Text, nullable=False),
+    Column("urgency_days", Integer),
+    Column("reversible", Boolean, nullable=False, default=True), Column("blocking", Boolean, nullable=False, default=False),
+    Column("status", Text, nullable=False, default="new"),
+    Column("status_at", TS),  # istante dell'ultima risposta (serve al periodo di silenzio)
+    Column("feedback_note", Text), Column("score", Num),
+    Column("config_version", Integer), Column("module_version", Text),
+    CheckConstraint("confidence IN ('alta','media','bassa','insufficiente')", name="ck_recs_confidence"),
+    CheckConstraint("evidence_type IN ('osservazionale','sperimentale','regola')", name="ck_recs_evidence"),
+    CheckConstraint("status IN ('new','accepted','ignored','disagreed','expired')", name="ck_recs_status"),
+    Index("uq_recommendations_active_dedup", "dedup_key", unique=True,
+          postgresql_where=text("status = 'new'"), sqlite_where=text("status = 'new'")),
+)
+
+=== FILE: backend/src/brain/modules/m12_recommender/router.py ===
+from __future__ import annotations
+
+import uuid
+from typing import Any, Literal
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
+
+from brain.common.timeutils import utc_now
+from brain.modules.m12_recommender import collect, service
+
+router = APIRouter(tags=["recommender"])
+
+
+class FeedbackIn(BaseModel):
+    status: Literal["accepted", "ignored", "disagreed"]
+    note: str | None = None
+
+
+@router.get("/briefing")
+def get_briefing(request: Request) -> Any:
+    """Ricalcola i candidati, aggiorna le card e restituisce il briefing."""
+    st = request.app.state
+    cfg = st.plane.snapshot(service.MODULE_ID)
+    now = utc_now()
+    candidates = collect.collect_candidates(st.engine, st.registry, st.plane, now)
+    with st.engine.begin() as conn:
+        service.store_candidates(conn, cfg, candidates, now, st.plane.config_version())
+        return service.build_briefing(conn, cfg, now)
+
+
+@router.get("/recommendations")
+def get_recommendations(request: Request, status: str | None = None) -> Any:
+    with request.app.state.engine.connect() as conn:
+        return service.list_recommendations(conn, status)
+
+
+@router.post("/recommendations/{rec_id}/feedback")
+def post_feedback(rec_id: uuid.UUID, body: FeedbackIn, request: Request) -> Any:
+    try:
+        with request.app.state.engine.begin() as conn:
+            return service.record_feedback(conn, rec_id, body.status, body.note, utc_now())
+    except service.NotFound as e:
+        raise HTTPException(404, str(e)) from e
+    except service.Conflict as e:
+        raise HTTPException(409, str(e)) from e
+
+=== FILE: backend/src/brain/modules/m02_crm/module.yaml ===
+id: M02_crm
+name: CRM e Calendario
+version: 0.1.0
+layer: ingest
+depends_on: []
+optional_deps: []
+consumes: []
+provides: []
+tables_owned: [people, students, videos, leads, invoices, payments, lessons, lesson_participants, lesson_requests]
+schedule: daily 03:00
+feature_flag: modules.M02_crm.enabled
+degraded_mode: nessuna modalità degradata
+recommenders: []
+config_schema: config_schema.py
+ui: {route: /studenti, label: Studenti e lezioni, order: 20}
+
+=== FILE: backend/src/brain/modules/m03_funnel/module.yaml ===
+id: M03_funnel
+name: Funnel
+version: 0.1.0
+layer: model
+depends_on: [M02_crm]
+optional_deps: []
+consumes: []
+provides: [dp.funnel_rates]
+tables_owned: [dp_funnel_rates]
+schedule: daily 05:30
+feature_flag: modules.M03_funnel.enabled
+degraded_mode: nessuna modalità degradata
+recommenders: [lead_stale]
+config_schema: config_schema.py
+ui: {route: /lead, label: Lead e funnel, order: 30}
+
+=== FILE: backend/src/brain/modules/m05_demand/module.yaml ===
+id: M05_demand
+name: Previsione della domanda
+version: 0.1.0
+layer: model
+depends_on: [M02_crm]
+optional_deps: []
+consumes: []
+provides: [dp.demand_forecast]
+tables_owned: [dp_demand_forecast]
+schedule: daily 05:00
+feature_flag: modules.M05_demand.enabled
+degraded_mode: nessuna modalità degradata
+recommenders: []
+config_schema: config_schema.py
+ui: {route: /domanda, label: Domanda, order: 40}
+
+=== FILE: backend/src/brain/modules/m08_capacity/module.yaml ===
+id: M08_capacity
+name: Tempo e capacità
+version: 0.1.0
+layer: decision
+depends_on: [M02_crm]
+optional_deps: [M05_demand]
+consumes: []
+provides: [dp.capacity_plan]
+tables_owned: [time_logs, day_logs, dp_capacity_plan]
+schedule: daily 04:00
+feature_flag: modules.M08_capacity.enabled
+degraded_mode: senza M05 il confronto domanda/capacità non viene calcolato
+recommenders: [capacity_pressure, overload]
+config_schema: config_schema.py
+ui: {route: /oggi, label: Oggi, order: 10}
+
+=== FILE: backend/src/brain/modules/m09_fiscal/module.yaml ===
+id: M09_fiscal
+name: Guardrail fiscale
+version: 0.1.0
+layer: decision
+depends_on: [M02_crm]
+optional_deps: []
+consumes: []
+provides: [dp.fiscal_projection]
+tables_owned: [dp_fiscal_projection]
+schedule: daily 04:30
+feature_flag: modules.M09_fiscal.enabled
+degraded_mode: nessuna modalità degradata
+recommenders: [fiscal_alert, fiscal_config_missing]
+config_schema: config_schema.py
+ui: {route: /fisco, label: Fisco, order: 50}
+
+=== FILE: backend/src/brain/modules/m11_journal/module.yaml ===
+id: M11_journal
+name: Decision Journal
+version: 0.1.0
+layer: decision
+depends_on: []
+optional_deps: []
+consumes: []
+provides: []
+tables_owned: [decisions]
+schedule: manual
+feature_flag: modules.M11_journal.enabled
+degraded_mode: nessuna modalità degradata
+recommenders: []
+config_schema: config_schema.py
+ui: {route: /journal, label: Journal, order: 60}
+
+=== FILE: backend/src/brain/modules/m12_recommender/module.yaml ===
+id: M12_recommender
+name: Recommendation Engine
+version: 0.1.0
+layer: decision
+depends_on: [M11_journal]
+optional_deps: [M03_funnel, M08_capacity, M09_fiscal]
+consumes: []
+provides: []
+tables_owned: [recommendations]
+schedule: daily 05:45
+feature_flag: modules.M12_recommender.enabled
+degraded_mode: mostra le raccomandazioni dei moduli disponibili
+recommenders: []
+config_schema: config_schema.py
+ui: {route: "/", label: Briefing, order: 1}
+
+=== ALEMBIC (elenco) ===
+=== ALEMBIC env.py e ultima migrazione ===
