@@ -1,3 +1,4 @@
+import { HelpPanel } from '../help/HelpPanel'
 import { useGet } from '../../api/queries'
 import { eur, numOf, rowsOf } from '../../api/records'
 import { isRec, str, strList, type Rec } from '../../api/shape'
@@ -23,6 +24,7 @@ export function FiscalPage() {
   return (
     <div className="space-y-4">
       <h1 className="text-xl font-semibold">Fisco</h1>
+      <HelpPanel id="fisco" />
       <Async q={q}>
         {(d) => {
           const f: Rec = isRec(d) ? d : {}

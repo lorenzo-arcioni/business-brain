@@ -1,3 +1,4 @@
+import { HelpPanel } from '../help/HelpPanel'
 import { useState } from 'react'
 import { useGet } from '../../api/queries'
 import { rowsOf } from '../../api/records'
@@ -60,6 +61,7 @@ export function FunnelPage() {
   return (
     <div className="space-y-4">
       <h1 className="text-xl font-semibold">Lead e funnel</h1>
+      <HelpPanel id="lead" />
       <Tabs tabs={TABS} value={tab} onChange={setTab} />
       {tab === 'rates' && <Rates />}
       {tab === 'leads' && <LeadsPanel />}

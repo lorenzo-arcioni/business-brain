@@ -1,3 +1,4 @@
+import { HelpPanel } from '../help/HelpPanel'
 import { useState } from 'react'
 import type { Schemas } from '../../api/client'
 import { useGet, useSend } from '../../api/queries'
@@ -38,6 +39,7 @@ export function JournalPage() {
   return (
     <div className="space-y-4">
       <h1 className="text-xl font-semibold">Journal</h1>
+      <HelpPanel id="journal" />
       <Card title="Decisioni">
         <Async q={decisions}>
           {(d) => (

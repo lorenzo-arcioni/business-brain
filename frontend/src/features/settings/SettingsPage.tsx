@@ -1,3 +1,4 @@
+import { HelpPanel } from '../help/HelpPanel'
 import { useState } from 'react'
 import { Card } from '../../components/Card'
 import { EmptyState } from '../../components/EmptyState'
@@ -21,6 +22,7 @@ export function SettingsPage() {
   return (
     <div className="space-y-4">
       <h1 className="text-xl font-semibold">Impostazioni</h1>
+      <HelpPanel id="impostazioni" />
       <div role="tablist" className="flex gap-1 overflow-x-auto">
         {TABS.map(([id, label]) => (
           <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}

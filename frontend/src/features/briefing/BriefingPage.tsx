@@ -1,4 +1,5 @@
 // Briefing (11.5): 1 Oggi, 2 Le 3 azioni, 3 Allarmi, 4 Stato dei modelli, 5 Una domanda.
+import { HelpPanel } from '../help/HelpPanel'
 import { Link } from 'react-router-dom'
 import { useTaxonomies } from '../../api/hooks'
 import { useGet } from '../../api/queries'
@@ -36,6 +37,7 @@ export function BriefingPage() {
   return (
     <div className="space-y-4">
       <h1 className="text-xl font-semibold">Briefing</h1>
+      <HelpPanel id="briefing" />
       <Async q={q}>
         {(raw) => {
           const b: Rec = isRec(raw) ? raw : {}

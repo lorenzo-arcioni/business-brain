@@ -1,3 +1,4 @@
+import { HelpPanel } from '../help/HelpPanel'
 import { useGet } from '../../api/queries'
 import { isRec, strList } from '../../api/shape'
 import { Async } from '../../components/Async'
@@ -17,6 +18,7 @@ export function TodayPage() {
   return (
     <div className="space-y-4">
       <h1 className="text-xl font-semibold">Oggi</h1>
+      <HelpPanel id="oggi" />
       <Card title="Piano del giorno">
         <Async q={plan}>
           {(d) => {

@@ -1,3 +1,4 @@
+import { HelpPanel } from '../help/HelpPanel'
 import { useState } from 'react'
 import { Tabs } from '../../components/Tabs'
 import { LessonsPanel } from './LessonsPanel'
@@ -13,6 +14,7 @@ export function StudentsPage() {
   return (
     <div className="space-y-4">
       <h1 className="text-xl font-semibold">Studenti</h1>
+      <HelpPanel id="studenti" />
       <Tabs tabs={TABS} value={tab} onChange={setTab} />
       {tab === 'students' && <StudentsList />}
       {tab === 'lessons' && <LessonsPanel />}

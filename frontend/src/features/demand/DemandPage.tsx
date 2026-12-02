@@ -1,3 +1,4 @@
+import { HelpPanel } from '../help/HelpPanel'
 import { useGet } from '../../api/queries'
 import { isRec } from '../../api/shape'
 import { Async } from '../../components/Async'
@@ -14,6 +15,7 @@ export function DemandPage() {
   return (
     <div className="space-y-4">
       <h1 className="text-xl font-semibold">Domanda e capacità</h1>
+      <HelpPanel id="domanda" />
       {week && (
         <Card title="Questa settimana: capacità e domanda">
           <AutoView value={{ capacity_hours: week['capacity_hours'], demand: week['demand'], pressure: week['pressure'] }} />
